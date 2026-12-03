@@ -1,6 +1,6 @@
 ---
 name: report
-description: Report to Time Tracker which issue this session's work is for and summarize work you finish. Use when the session start note asks for it, once you know the issue, and each time you finish a piece of work.
+description: Report to Time Tracker which issue this session's work is for, which repository when it is not the session's own, and summarize work you finish. Use when the session start note asks for it, once you know the issue, when the work moves to another repository, and each time you finish a piece of work.
 allowed-tools: Bash(tt-report:*)
 ---
 
@@ -16,6 +16,15 @@ description. Run `tt-report`, which this plugin puts on the PATH:
   tt-report --issue 625 --title - <<'EOF'
   Agent work reports
   EOF
+  ```
+
+- **When the work is in another repository** than the one this session
+  started in, as soon as you start on it, with the repository's folder. An
+  issue then belongs to that repository: report it in the same call, or again
+  after it. Report the session's own folder when the work moves back.
+
+  ```bash
+  tt-report --dir ../website --issue 12
   ```
 
 - **Each time you finish a piece of work**, one sentence in the past tense,

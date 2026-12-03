@@ -37,8 +37,25 @@ session_hook() {
     printf 'TT_API_TOKEN=%s\nTT_HEARTBEAT_URL=%s\n' "$TOKEN" "$BASE/activity-heartbeat" \
       >>"$T/home/.config/time-tracker/agent-hook.env"
   fi
+  local cwd=""
+  [ -z "${SESSION_DIR:-}" ] || cwd=",\"cwd\":\"$SESSION_DIR\""
   UNCONFIGURED=1 DEFAULT_PATHS=1 \
-    hook "{\"session_id\":\"$SESSION\",\"hook_event_name\":\"$1\"}"
+    hook "{\"session_id\":\"$SESSION\",\"hook_event_name\":\"$1\"$cwd}"
+}
+
+# A git repository in $T/$1, with origin $2 and on branch $3.
+git_repo() {
+  mkdir -p "$T/$1/sub"
+  git -C "$T/$1" init -q
+  git -C "$T/$1" symbolic-ref HEAD "refs/heads/$3"
+  git -C "$T/$1" remote add origin "$2"
+}
+
+# The session starts in the app; the agent may move on to its website.
+app_and_site() {
+  git_repo app git@github.com:lightofdata/app.git dev
+  git_repo site https://github.com/lightofdata/site.git main
+  SESSION_DIR="$T/app"
 }
 
 test_records_nothing_while_reporting_is_off() {
@@ -271,4 +288,65 @@ test_a_claude_p_session_gets_no_note_unless_asked_for() {
 
   printf 'TT_REPORT_NONINTERACTIVE=1\n' >>"$T/home/.config/time-tracker/agent-hook.env"
   assert_contains "$(CLAUDE="-p" note)" "time-tracker:report" "note once asked for"
+}
+
+test_sends_the_repository_the_agent_works_in() {
+  # #7: a session started in the app does the website's work.
+  reporting on
+  app_and_site
+  report --dir "$T/site/sub" --issue 12 || fail "exit $?: $(cat "$T/stderr")"
+  session_hook UserPromptSubmit
+  report --dir "$T/app"
+  session_hook Stop
+
+  assert_eq "$(heartbeats '(h.get("repo"), h.get("branch"), h.get("issue"))' | paste -s -d '|' -)" \
+    "('lightofdata/site', 'main', 12)|('lightofdata/app', 'dev', None)" "heartbeats"
+  assert_not_contains "$(cat "$T/server/requests.jsonl")" "$T" "requests"
+}
+
+test_another_repository_drops_the_issue_unless_given_with_it() {
+  reporting on
+  app_and_site
+  report --issue 625 --title "Agent work reports"
+  report --dir "$T/site"
+  session_hook UserPromptSubmit
+  report --issue 12
+  # The same repository again, from a folder inside it, keeps the issue.
+  (cd "$T/site/sub" && report --dir .)
+  session_hook Stop
+
+  assert_eq "$(heartbeats '(h.get("repo"), h.get("issue"), h.get("title"))' | paste -s -d '|' -)" \
+    "('lightofdata/site', None, None)|('lightofdata/site', 12, None)" "heartbeats"
+}
+
+test_takes_a_folder_relative_to_where_the_agent_is() {
+  reporting on
+  app_and_site
+  (cd "$T/app" && report --dir ../site) || fail "exit $?: $(cat "$T/stderr")"
+  assert_eq "$(sed -n 's/^dir=//p' "$T/home/$REPORTS_REL/$SESSION")" \
+    "$(cd "$T/site" && pwd -P)" "recorded folder"
+}
+
+test_refuses_a_folder_outside_git() {
+  reporting on
+  mkdir -p "$T/plain"
+  if report --dir "$T/plain"; then fail "took a folder outside git"; fi
+  assert_contains "$(cat "$T/stderr")" "git repository" "message"
+  if report --dir "$T/missing"; then fail "took a missing folder"; fi
+  if report --dir; then fail "took --dir without a folder"; fi
+  [ ! -e "$T/home/$REPORTS_REL/$SESSION" ] || fail "recorded a report"
+}
+
+test_sends_the_sessions_repository_when_the_reported_one_is_gone_or_off() {
+  reporting on
+  app_and_site
+  report --dir "$T/site"
+  rm -rf "$T/site"
+  session_hook UserPromptSubmit
+  git_repo site https://github.com/lightofdata/site.git main
+  printf 'TT_REPORT_WORK=0\n' >>"$T/home/.config/time-tracker/agent-hook.env"
+  session_hook Stop
+
+  assert_eq "$(heartbeats 'h.get("repo")' | paste -s -d ' ' -)" \
+    "lightofdata/app lightofdata/app" "repositories"
 }
