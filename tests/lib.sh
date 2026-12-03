@@ -94,3 +94,20 @@ for line in open(sys.argv[1]):
 lines() { # file: its line count, 0 when it does not exist
   if [ -f "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi
 }
+
+# as_claude [flag...] -- command...: runs the command, with this stdin, from a
+# stand-in Claude Code process started with the flags, through a shell as
+# Claude Code runs a hook's command. The hooks look among their ancestors for
+# that process, to tell a `claude -p` session from an interactive one.
+as_claude() {
+  local flags=()
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    flags+=("$1")
+    shift
+  done
+  shift
+  mkdir -p "$T/bin"
+  # shellcheck disable=SC2016 # expanded by the stand-in, not here
+  printf '%s\n' '#!/bin/sh' '/bin/sh -c "$TT_TEST_RUN"' >"$T/bin/claude"
+  TT_TEST_RUN="$(printf '%q ' "$@")" /bin/sh "$T/bin/claude" ${flags[@]+"${flags[@]}"}
+}
