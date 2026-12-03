@@ -23,7 +23,8 @@
 # branch the session runs in. Never the prompt, the transcript or the path.
 # Where the user switched work reporting on (tt-reporting), also what the
 # agent reported with tt-report: the issue, its title, and a summary of
-# finished work.
+# finished work. A repository it reported working in replaces the session's
+# own, by name and branch as well.
 #
 # A heartbeat that cannot be sent waits in a queue file and goes with the next
 # one that can. Problems are written to a log file instead of the screen.
@@ -160,6 +161,30 @@ case "$cwd" in
 esac
 [ -n "$cwd" ] || cwd="${CLAUDE_PROJECT_DIR:-$PWD}"
 
+# The session's report from tt-report, named by the session id, so only one
+# that cannot leave the folder. It is read only where the user switched work
+# reporting on.
+report_file=""
+case "$session_id" in
+  *[!A-Za-z0-9-]*) ;;
+  *) report_file="$state_dir/reports/$session_id" ;;
+esac
+reporting=0
+[ "${TT_REPORT_WORK:-}" != 1 ] || [ -z "$report_file" ] || reporting=1
+report_value() {
+  [ "$reporting" = 1 ] && [ -f "$report_file" ] &&
+    sed -n "s/^$1=//p" "$report_file" | tail -n 1
+}
+
+# The repository the agent said the work is in, when it is not the session's
+# own: a session started in one repository often works in another. Its name
+# and branch are sent, as for the session's folder; the path never is. A
+# folder that has since gone, or is no longer a repository, is passed over.
+reported_dir="$(report_value dir)"
+if [ -n "$reported_dir" ] && git -C "$reported_dir" rev-parse --git-dir >/dev/null 2>&1; then
+  cwd="$reported_dir"
+fi
+
 # owner/name from the origin remote, whether it is an SSH or an HTTPS URL;
 # else the folder name, so a repo without a remote still maps to something.
 repo=""
@@ -178,31 +203,23 @@ fi
 
 occurred_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# What the agent reported about its work (tt-report), where the user switched
-# work reporting on. The issue and title, in the session's report file, go
-# with every heartbeat, so each suggested entry knows them. Summaries, one a
-# line in the file beside it, go once each and are then gone from it. The
+# What else the agent reported about its work. The issue and title go with
+# every heartbeat, so each suggested entry knows them. Summaries, one a line
+# in the file beside the report, go once each and are then gone from it. The
 # queue keeps them, so a summary taken here is never lost to a failed send.
-report_file=""
-case "$session_id" in
-  *[!A-Za-z0-9-]*) ;;
-  *) report_file="$state_dir/reports/$session_id" ;;
-esac
 report_fields=""
 summaries=()
-if [ "${TT_REPORT_WORK:-}" = 1 ] && [ -n "$report_file" ]; then
-  if [ -f "$report_file" ]; then
-    report_issue="$(sed -n 's/^issue=//p' "$report_file" | tail -n 1)"
-    report_title="$(sed -n 's/^title=//p' "$report_file" | tail -n 1)"
-    case "$report_issue" in
-      "" | *[!0-9]*) ;;
-      *)
-        report_fields=",\"issue\":$report_issue"
-        [ -z "$report_title" ] ||
-          report_fields="$report_fields,\"title\":$(json_string "$report_title")"
-        ;;
-    esac
-  fi
+if [ "$reporting" = 1 ]; then
+  report_issue="$(report_value issue)"
+  report_title="$(report_value title)"
+  case "$report_issue" in
+    "" | *[!0-9]*) ;;
+    *)
+      report_fields=",\"issue\":$report_issue"
+      [ -z "$report_title" ] ||
+        report_fields="$report_fields,\"title\":$(json_string "$report_title")"
+      ;;
+  esac
   # Taken by renaming the file, which tt-report only ever appends to: a
   # summary it writes meanwhile starts a new file, for the next heartbeat.
   taken="$report_file.summaries.$$"

@@ -2,11 +2,14 @@
 # Records what the agent is working on, for Time Tracker (opt-in).
 #
 # Usage:
-#   tt-report [--issue N] [--title TEXT] [--summary TEXT]
+#   tt-report [--dir PATH] [--issue N] [--title TEXT] [--summary TEXT]
 #
 # A TEXT of `-` is read from stdin, which is how the agent should pass one:
 # through a quoted heredoc (<<'EOF'), the shell expands nothing in it, so an
 # issue title with `backticks` or $(...) in it stays text and never runs.
+#
+# --dir names the repository the work is in, when that is not the one the
+# session started in: the hook then reports that repository and its branch.
 #
 # The agent runs this, through the plugin's report skill, when it learns which
 # issue the session's work is for and when it finishes a piece of work. It
@@ -80,8 +83,8 @@ take_text() {
   fi
 }
 
-issue="" title="" summary="" text=""
-have_issue=0 have_title=0 have_summary=0
+issue="" title="" summary="" text="" dir=""
+have_issue=0 have_title=0 have_summary=0 have_dir=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)
@@ -105,14 +108,20 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     -h | --help)
-      sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
-    *) die "Unknown argument: $1. Use --issue, --title and --summary." ;;
+    --dir)
+      [ $# -ge 2 ] || die "--dir needs a folder."
+      dir="$2"
+      have_dir=1
+      shift 2
+      ;;
+    *) die "Unknown argument: $1. Use --dir, --issue, --title and --summary." ;;
   esac
 done
-[ $((have_issue + have_title + have_summary)) -gt 0 ] ||
-  die "Nothing to report: give --issue, --title or --summary."
+[ $((have_dir + have_issue + have_title + have_summary)) -gt 0 ] ||
+  die "Nothing to report: give --dir, --issue, --title or --summary."
 
 if ! reporting_on; then
   printf 'Work reporting is off on this computer, so nothing was recorded. '
@@ -127,6 +136,16 @@ if [ "$have_issue" = 1 ]; then
   [ "${#issue}" -le 9 ] || die "--issue must be an issue number, such as 625."
 fi
 
+# The repository's top folder, wherever in it the agent pointed, so that the
+# same repository always reads the same. The hook reports what git says about
+# it, so it must be one; a folder outside git would be reported as nothing.
+if [ "$have_dir" = 1 ]; then
+  dir="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)"
+  case "$dir" in
+    "" | *$'\n'*) die "--dir must be a folder in a git repository." ;;
+  esac
+fi
+
 session="${CLAUDE_CODE_SESSION_ID:-}"
 case "$session" in
   "" | *[!A-Za-z0-9-]*) die "No Claude Code session to report for." ;;
@@ -136,14 +155,24 @@ umask 077
 mkdir -p "$state_dir/reports" || die "Could not create $state_dir/reports."
 report="$state_dir/reports/$session"
 
-# The issue and title, which the hook only reads. A title belongs to its
-# issue, so a new issue without a title drops the old one.
-if [ "$have_issue" = 1 ] || [ "$have_title" = 1 ]; then
+# The repository, issue and title, which the hook only reads. A title belongs
+# to its issue, so a new issue without a title drops the old one, and an issue
+# to its repository, so another repository without an issue drops both.
+if [ $((have_dir + have_issue + have_title)) -gt 0 ]; then
   field() {
     [ -f "$report" ] && sed -n "s/^$1=//p" "$report" | tail -n 1
   }
+  old_dir="$(field dir)"
   old_issue="$(field issue)"
   old_title="$(field title)"
+  if [ "$have_dir" = 1 ]; then
+    if [ "$dir" != "$old_dir" ] && [ "$have_issue" = 0 ]; then
+      old_issue=""
+      old_title=""
+    fi
+  else
+    dir="$old_dir"
+  fi
   if [ "$have_issue" = 1 ]; then
     if [ "$issue" != "$old_issue" ] && [ "$have_title" = 0 ]; then
       old_title=""
@@ -155,6 +184,7 @@ if [ "$have_issue" = 1 ] || [ "$have_title" = 1 ]; then
 
   # Written whole and moved into place, so the hook never reads half of it.
   if ! {
+    [ -z "$dir" ] || printf 'dir=%s\n' "$dir"
     [ -z "$issue" ] || printf 'issue=%s\n' "$issue"
     [ -z "$title" ] || printf 'title=%s\n' "$title"
   } >"$report.tmp" || ! mv "$report.tmp" "$report"; then

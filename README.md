@@ -99,7 +99,9 @@ CI, set `TT_REPORT_NONINTERACTIVE=1` in the environment or in
 
 **It never sends** your prompts, the transcript, or any file path. With
 [work reporting](#reporting-the-work-optional) switched on, it also sends the
-issue Claude reports, its title, and Claude's summaries of finished work.
+issue Claude reports, its title, and Claude's summaries of finished work, and
+the repository and branch are those of the repository Claude says it is
+working in.
 
 The server groups each session's heartbeats into stretches of work. A stretch
 ends after 15 minutes without a prompt from you, or where the branch changes,
@@ -115,6 +117,12 @@ finishes. In the app, a suggested entry is then named after the issue, such
 as `#625 Agent work reports`, with the summaries as its description, which you
 can edit before confirming. An issue the agent reports wins over the one the
 branch names.
+
+Claude also says when the work moves to another repository than the one the
+session started in, such as an app's website next to the app. That
+repository and its branch are then sent instead, so the time goes to its
+project and an issue is that repository's. The folder's path is still never
+sent.
 
 ```text
 /time-tracker:reporting on
