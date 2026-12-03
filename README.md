@@ -69,7 +69,8 @@ The hook reads the file but never runs it, so a value is taken literally:
 
 Instead of the file, `TT_API_TOKEN` and `TT_HEARTBEAT_URL` can be set in the
 environment, which wins over the file: in CI, keep the token in the CI's
-secrets.
+secrets. An agent in CI usually runs as `claude -p`, which is not reported
+unless `TT_REPORT_NONINTERACTIVE=1` is set as well (see below).
 
 The computer appears in the app's list under the name you gave the token.
 Disconnecting it there stops it at once.
@@ -88,6 +89,13 @@ One small report, a _heartbeat_, when:
 Each carries the session id, the event, the time, and the repository
 (`owner/name` from the `origin` remote, or the folder name) and branch the
 session runs in.
+
+**Only interactive sessions are reported.** A non-interactive one,
+`claude -p` or `claude --print`, is usually a script asking for a one-off
+answer, often many in a row, and reporting it would make each answer a
+suggested entry of its own. To report those too, as for an agent you run in
+CI, set `TT_REPORT_NONINTERACTIVE=1` in the environment or in
+`agent-hook.env`.
 
 **It never sends** your prompts, the transcript, or any file path. With
 [work reporting](#reporting-the-work-optional) switched on, it also sends the

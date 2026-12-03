@@ -19,10 +19,14 @@ reporting() {
     >"$T/stdout" 2>"$T/stderr"
 }
 
-# The session start note, as Claude Code would add it to the conversation.
+# The session start note, as Claude Code would add it to the conversation;
+# with CLAUDE="-p", in a session a stand-in Claude Code process started with
+# those flags (see as_claude).
 note() {
-  env -i PATH="$PATH" HOME="$T/home" "$SCRIPT_BASH" "$REPORT_NOTE" \
-    <<<"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"$SESSION\"}"
+  local run=(env -i PATH="$PATH" HOME="$T/home" "$SCRIPT_BASH" "$REPORT_NOTE")
+  # shellcheck disable=SC2206 # the flags, split as a shell would
+  [ -z "${CLAUDE+set}" ] || run=(as_claude ${CLAUDE} -- "${run[@]}")
+  "${run[@]}" <<<"{\"hook_event_name\":\"SessionStart\",\"session_id\":\"$SESSION\"}"
 }
 
 # The hook for this session, connected through the config file as
@@ -255,4 +259,16 @@ test_reads_only_one_text_from_stdin() {
   reporting on
   if report --title - --summary - <<<'Both'; then fail "read stdin twice"; fi
   assert_contains "$(cat "$T/stderr")" "Only one" "message"
+}
+
+test_a_claude_p_session_gets_no_note_unless_asked_for() {
+  # #5: a script's prompt is not the place to ask for reports.
+  mkdir -p "$T/home/.config/time-tracker"
+  printf 'TT_REPORT_WORK=1\n' >"$T/home/.config/time-tracker/agent-hook.env"
+
+  assert_eq "$(CLAUDE="-p" note)" "" "note in a claude -p session"
+  assert_contains "$(CLAUDE="" note)" "time-tracker:report" "note in an interactive one"
+
+  printf 'TT_REPORT_NONINTERACTIVE=1\n' >>"$T/home/.config/time-tracker/agent-hook.env"
+  assert_contains "$(CLAUDE="-p" note)" "time-tracker:report" "note once asked for"
 }

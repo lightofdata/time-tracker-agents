@@ -39,6 +39,9 @@
 #   TT_HOOK_STATE_DIR where the queue and log live
 #                     (default ~/.local/state/time-tracker)
 #   TT_REPORT_WORK=1  send what the agent reports; set by tt-reporting on
+#   TT_REPORT_NONINTERACTIVE=1
+#                     report `claude -p` sessions too, which are skipped
+#                     otherwise (see tt-session.sh); for an agent run in CI
 #   TT_HOOK_SYNC=1    send in the foreground; for tests only
 
 exec 1>/dev/null 2>/dev/null
@@ -109,6 +112,8 @@ if [ -f "$config_file" ]; then
   [ -n "${TT_API_TOKEN:-}" ] || TT_API_TOKEN="$(config_value TT_API_TOKEN)"
   [ -n "${TT_HEARTBEAT_URL:-}" ] || TT_HEARTBEAT_URL="$(config_value TT_HEARTBEAT_URL)"
   [ -n "${TT_REPORT_WORK:-}" ] || TT_REPORT_WORK="$(config_value TT_REPORT_WORK)"
+  [ -n "${TT_REPORT_NONINTERACTIVE:-}" ] ||
+    TT_REPORT_NONINTERACTIVE="$(config_value TT_REPORT_NONINTERACTIVE)"
 fi
 
 command -v curl >/dev/null || {
@@ -117,6 +122,14 @@ command -v curl >/dev/null || {
 }
 
 input="$(cat)"
+
+# A non-interactive session is nobody's working time, unless the user asked
+# for those too. Not even queued: a queued heartbeat goes out with the next.
+# shellcheck source=claude/scripts/tt-session.sh
+. "$(dirname "$0")/tt-session.sh" &&
+  [ "${TT_REPORT_NONINTERACTIVE:-}" != 1 ] &&
+  tt_noninteractive &&
+  exit 0
 
 event="${1:-}"
 if [ -z "$event" ]; then

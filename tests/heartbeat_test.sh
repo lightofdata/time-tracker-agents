@@ -12,13 +12,22 @@ TOKEN="tt_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #   UNCONFIGURED=1  no token or URL
 #   ASYNC=1         the real, detached send
 #   DEFAULT_PATHS=1 the default config and state directories
+#   CLAUDE="-p"     run by a stand-in Claude Code process with these flags;
+#                   CLAUDE="" for an interactive one (see as_claude)
+#   ENTRYPOINT=x    CLAUDE_CODE_ENTRYPOINT, as Claude Code sets it
+#   NONINTERACTIVE=1  TT_REPORT_NONINTERACTIVE=1
 hook() {
   local vars=(PATH="$PATH" HOME="$T/home")
   [ -n "${ASYNC:-}" ] || vars+=(TT_HOOK_SYNC=1)
   [ -n "${DEFAULT_PATHS:-}" ] || vars+=(TT_HOOK_STATE_DIR="$T/state")
   [ -n "${UNCONFIGURED:-}" ] ||
     vars+=(TT_API_TOKEN="$TOKEN" TT_HEARTBEAT_URL="$BASE/activity-heartbeat")
-  env -i "${vars[@]}" "$SCRIPT_BASH" "$HOOK" ${2:+"$2"} <<<"$1" >"$T/stdout" 2>"$T/stderr"
+  [ -z "${ENTRYPOINT:-}" ] || vars+=(CLAUDE_CODE_ENTRYPOINT="$ENTRYPOINT")
+  [ -z "${NONINTERACTIVE:-}" ] || vars+=(TT_REPORT_NONINTERACTIVE="$NONINTERACTIVE")
+  local run=(env -i "${vars[@]}" "$SCRIPT_BASH" "$HOOK" ${2:+"$2"})
+  # shellcheck disable=SC2206 # the flags, split as a shell would
+  [ -z "${CLAUDE+set}" ] || run=(as_claude ${CLAUDE} -- "${run[@]}")
+  "${run[@]}" <<<"$1" >"$T/stdout" 2>"$T/stderr"
 }
 
 # A git repository with the given origin, as a session's folder.
@@ -219,5 +228,60 @@ test_queues_without_a_token_and_sends_once_there_is_one() {
   assert_eq "$(lines "$T/server/requests.jsonl")" 0 "requests"
 
   hook '{"hook_event_name":"Stop","session_id":"s1"}'
+  assert_eq "$(heartbeats 'h["event"]' | paste -s -d ' ' -)" "prompt agent_stop" "events"
+}
+
+# Non-interactive sessions (#5): a script's `claude -p` is nobody's work.
+
+test_sends_nothing_for_a_claude_p_session() {
+  local flag
+  for flag in -p --print; do
+    CLAUDE="--model haiku $flag" \
+      hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1"}'
+    assert_eq "$?" 0 "exit code with $flag"
+    assert_eq "$(cat "$T/stdout" "$T/stderr")" "" "output with $flag"
+  done
+  assert_eq "$(lines "$T/server/requests.jsonl")" 0 "requests"
+  # Not queued either, or the next interactive session would send it.
+  assert_eq "$(lines "$T/state/agent-hook-queue.jsonl")" 0 "queued"
+}
+
+test_sends_for_an_interactive_session() {
+  CLAUDE="--resume s1" hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1"}'
+  assert_eq "$(heartbeats 'h["event"]')" "prompt" "events"
+}
+
+test_a_claude_p_session_is_skipped_whatever_entrypoint_it_inherited() {
+  # Started from inside an interactive session, it inherits that one's
+  # CLAUDE_CODE_ENTRYPOINT; the process it runs in still says -p.
+  ENTRYPOINT=claude-vscode CLAUDE="-p" \
+    hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1"}'
+  assert_eq "$(lines "$T/server/requests.jsonl")" 0 "requests"
+}
+
+test_the_sdk_cli_entrypoint_alone_marks_a_claude_p_session() {
+  ENTRYPOINT=sdk-cli hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1"}'
+  assert_eq "$(lines "$T/server/requests.jsonl")" 0 "requests"
+}
+
+test_the_nearest_claude_decides_not_one_further_up() {
+  # An interactive session that a `claude -p` somewhere above it started.
+  local inner
+  inner="$(printf '%q ' env -i PATH="$PATH" HOME="$T/home" TT_HOOK_SYNC=1 \
+    TT_HOOK_STATE_DIR="$T/state" TT_API_TOKEN="$TOKEN" \
+    TT_HEARTBEAT_URL="$BASE/activity-heartbeat" "$SCRIPT_BASH" "$HOOK" prompt)"
+  as_claude -p -- env TT_TEST_RUN="$inner" /bin/sh "$T/bin/claude" \
+    <<<'{"session_id":"s1"}' >"$T/stdout" 2>"$T/stderr"
+  assert_eq "$(heartbeats 'h["event"]')" "prompt" "events"
+}
+
+test_reports_claude_p_sessions_where_the_user_asked_for_them() {
+  NONINTERACTIVE=1 CLAUDE="-p" \
+    hook '{"hook_event_name":"UserPromptSubmit","session_id":"s1"}'
+
+  mkdir -p "$T/home/.config/time-tracker"
+  printf 'TT_REPORT_NONINTERACTIVE=1\n' >"$T/home/.config/time-tracker/agent-hook.env"
+  CLAUDE="-p" hook '{"hook_event_name":"Stop","session_id":"s1"}'
+
   assert_eq "$(heartbeats 'h["event"]' | paste -s -d ' ' -)" "prompt agent_stop" "events"
 }
